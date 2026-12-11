@@ -174,6 +174,28 @@ static void testHasSource() {
     assert(m.hasSource());
 }
 
+// iDrive's own source from a record: a named src (FM, DAB, AM) is one, an empty src (the app's "src -": Android
+// Auto's browser source, or nothing) is not, and anything that is not a tuner record says nothing.
+static void testCarSource() {
+    const char* const own[3] = { "FM", "DAB", "AM" };
+    for (int i = 0; i < 3; i++) {
+        nbt::CdsTuner t;
+        t.src = own[i];
+        t.play = "PLAY";
+        std::string src;
+        assert(nbt::cdsTunerCarSource(nbt::cdsTunerRecord(t).c_str(), &src) == 1);
+        assert(src == own[i]);
+    }
+    nbt::CdsTuner none;
+    std::string src = "x";
+    assert(nbt::cdsTunerCarSource(nbt::cdsTunerRecord(none).c_str(), &src) == 0);
+    assert(src.empty());
+    assert(nbt::cdsTunerCarSource("tuner\nsrc=FM\n") == 1);
+    assert(nbt::cdsTunerCarSource("media") == -1);
+    assert(nbt::cdsTunerCarSource("") == -1);
+    assert(nbt::cdsTunerCarSource(NULL) == -1);
+}
+
 int main() {
     testRecordRoundTrip();
     testRecordSanitizes();
@@ -188,6 +210,7 @@ int main() {
     testMergeMetaOtherSource();
     testFmCarriesNoTexts();
     testHasSource();
+    testCarSource();
     printf("test_cds_tuner OK\n");
     return 0;
 }

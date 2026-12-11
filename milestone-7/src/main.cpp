@@ -420,14 +420,22 @@ static void readDayNightFile() {
 
 static const char* const kTunerFile = "/dev/shmem/nbt-aad-tuner";
 static volatile int g_radioTileOn = 0;
-static void readTunerFile() {
+// iDrive's own source from the iDrive app's tuner record (CDS entertainment.tuner.statusCurrentSource, any radio tile
+// setting): 1 = iDrive plays its own source (FM, DAB, ...), 0 = it does not (Android Auto's browser source, or
+// nothing), -1 = no record yet. While it is 1 the thumb-wheel press and the steering-wheel media keys are iDrive's.
+static volatile sig_atomic_t g_carSource = -1;
+static void onTunerRecord(const char* text, const char* from);   // defined with the media block below
+static bool readTunerText(char* b, size_t size) {
     FILE* f = fopen(kTunerFile, "r");
-    if (!f) return;
-    char b[512];
-    const size_t n = fread(b, 1, sizeof(b) - 1, f);
+    if (!f) return false;
+    const size_t n = fread(b, 1, size - 1, f);
     fclose(f);
     b[n] = 0;
-    g_radioTap.applyCdsRecord(b, "file");
+    return true;
+}
+static void readTunerFile() {
+    char b[512];
+    if (readTunerText(b, sizeof(b))) g_radioTap.applyCdsRecord(b, "file");
 }
 
 static void readPdcFile() {
@@ -515,6 +523,7 @@ static void* ctlThread(void*) {
             g_dayNight = v;
         }
         else if (!strncmp(buf, "tuner\n", 6)) {
+            onTunerRecord(buf, "app");
             if (g_radioTileOn) g_radioTap.applyCdsRecord(buf, "app");
         }
         else if (!strncmp(buf, "media", 5) && (buf[5] == 0 || buf[5] == ' ' || buf[5] == '\n')) {
@@ -2193,6 +2202,33 @@ static void sendMediaKey(uint32_t key, const char* what) {
     g_session.postKeyEvent(key, false);
 }
 
+// While iDrive plays its own source (FM, DAB, ...) the thumb wheel and the steering-wheel media keys work iDrive's
+// source: on an F-series cluster the wheel picks a station from the cluster's station list, which the MOST fallback
+// would otherwise take for Previous / Next title and skip (or start) the phone's music.
+static bool keyStaysWithIdrive(const char* what) {
+    if (g_carSource != 1) return false;
+    printf("[Media] %s left to iDrive: iDrive plays its own source\n", what);
+    return true;
+}
+
+// The iDrive app's tuner record (control port "app", or the record file at start-up "file").
+static void onTunerRecord(const char* text, const char* from) {
+    std::string src;
+    const int on = nbt::cdsTunerCarSource(text, &src);
+    if (on < 0 || on == (int)g_carSource) return;
+    g_carSource = on;
+    if (g_wheelMediaKeys)
+        printf("[Media] car source %s (from %s): thumb-wheel press and steering-wheel media keys %s\n",
+               on ? src.c_str() : "none", from, on ? "stay with iDrive" : "go to the phone");
+    // The car took its own source back while the phone plays through the browser source: the phone would play on
+    // unheard (and skip on every wheel press). Pause it; a phone that is not playing is left alone.
+    if (on != 1 || strcmp(from, "app") != 0 || !g_mediaKeysToPhone || !g_sessionActive) return;
+    pthread_mutex_lock(&g_mediaMutex);
+    const bool playing = g_media.state == 2;   // 2 = playing
+    pthread_mutex_unlock(&g_mediaMutex);
+    if (playing) sendMediaKey(nbt::AAK_MEDIA_PAUSE, "car switched to its own source: pause the phone");
+}
+
 // A selection the KOMBI reports back on our own list instance (0x2C; no J29 capture has one, so this may never run):
 // the row means the same thing a thumb-wheel press on it means. Only Previous and Next are selectable - the title row
 // is display-only, so it has no action. Client worker thread.
@@ -2364,6 +2400,7 @@ static void onKnobEvent(const nbt::car::CcsEvent& ev, void* user) {
                                                                       ? "Previous title" : w);
             if (a == nbt::riclist::kPressNone) why = w;
         }
+        if (a != nbt::riclist::kPressNone && keyStaysWithIdrive("thumb-wheel press")) return;
         if (a == nbt::riclist::kPressNext) sendMediaKey(nbt::AAK_MEDIA_NEXT, "thumb-wheel press on Next title");
         else if (a == nbt::riclist::kPressPrev) sendMediaKey(nbt::AAK_MEDIA_PREVIOUS, "thumb-wheel press on Previous title");
         else printf("[KombiMedia] thumb-wheel press: nothing sent (%s)\n", why.c_str());
@@ -2378,7 +2415,7 @@ static void onKnobEvent(const nbt::car::CcsEvent& ev, void* user) {
         if (ev.down) {
             if (ev.keycode == nbt::AAK_MEDIA_NEXT || ev.keycode == nbt::AAK_MEDIA_PREVIOUS)
                 g_kombiMedia.directTrackKeySeen();
-            sendMediaKey(ev.keycode, ev.what);
+            if (!keyStaysWithIdrive(ev.what)) sendMediaKey(ev.keycode, ev.what);
         }
         return;   // iDrive's copy of the key is its own business: nothing here acts on it in a non-Bluetooth mode
     }
@@ -3071,6 +3108,10 @@ int main(int argc, char* argv[]) {
     readGearFile();
     readPdcFile();
     readDayNightFile();
+    {   // the app sends the tuner record only when it changes: a daemon started over FM learns it from the file
+        char tuner[512];
+        if (readTunerText(tuner, sizeof(tuner))) onTunerRecord(tuner, "file");
+    }
     const bool pdc_action = nbt::envFlag("NBT_PDC_ACTION") != 0;       // default on; NBT_PDC_ACTION=0 ignores park assist
     bool was_park = false;
     bool was_camera = false;

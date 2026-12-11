@@ -87,6 +87,15 @@ inline bool parseCdsTunerRecord(const char* text, CdsTuner& out) {
     return true;
 }
 
+// Whether a tuner record says iDrive plays one of its own sources: 1 = yes (src FM, DAB, AM, ...), 0 = no (empty src:
+// Android Auto's browser source, or nothing), -1 = not a tuner record. *src gets the source name.
+inline int cdsTunerCarSource(const char* text, std::string* src = NULL) {
+    CdsTuner c;
+    if (!parseCdsTunerRecord(text, c)) return -1;
+    if (src) *src = c.src;
+    return c.src.empty() ? 0 : 1;
+}
+
 // A meta belongs to the source known when it arrived; a changed source drops it until the next meta().
 // Only DAB carries texts; FM names are never used.
 class CdsTunerMerge {
